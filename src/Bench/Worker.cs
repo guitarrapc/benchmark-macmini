@@ -118,6 +118,7 @@ internal static partial class Worker
 
         job.State = JobState.Running;
         job.StartedAt = DateTimeOffset.UtcNow;
+        job.EnvRevision = Settings.EnvRevision();
         JobStore.Save(job);
         Log(job, $"job {job.Id} started: {job.Repo} @ {job.Ref}");
 

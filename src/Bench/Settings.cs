@@ -15,6 +15,7 @@ internal static class Settings
     public static readonly string WorkerLog = Path.Combine(Home, "worker.log");
     public static readonly string ConfigFile = Path.Combine(Home, "config");
     public static readonly string MaintenanceFile = Path.Combine(Home, "maintenance");
+    public static readonly string EnvRevisionFile = Path.Combine(Home, "env-revision");
 
     private static readonly Dictionary<string, string> Config = LoadConfig();
 
@@ -32,6 +33,19 @@ internal static class Settings
         Directory.CreateDirectory(JobsDir);
         Directory.CreateDirectory(ReposDir);
         Directory.CreateDirectory(WorkDir);
+    }
+
+    /// <summary>The repository commit that env/update.sh last applied to this machine, if any.</summary>
+    public static string? EnvRevision()
+    {
+        try
+        {
+            return File.Exists(EnvRevisionFile) ? File.ReadAllText(EnvRevisionFile).Trim() : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     public static long FreeGb()

@@ -11,22 +11,59 @@ from a coding agent.
 - **A/B in one job**: `--baseline` runs both refs back to back and prints a comparison.
 - **Any repository**: jobs name a GitHub repository and ref; nothing is registered per repository.
 
-It is a .NET 11 console app. The machine needs the .NET 11 SDK and git, nothing else.
+It is a .NET 11 console app. `env/` holds the definition of the machine it runs on: the
+pinned .NET SDKs and the script that keeps the machine in sync with this repository.
 
 ## Setup on the benchmark machine
+
+Needs git and curl (macOS: `xcode-select --install`). Everything else is installed for you.
 
 ```sh
 git clone https://github.com/guitarrapc/benchmark-macmini ~/benchmark-macmini
 cd ~/benchmark-macmini
-./install.sh          # dotnet publish into ./artifacts/bench
-bin/bench doctor
+env/bootstrap.sh          # mise, pinned .NET SDKs, bench, smoke benchmark, daily update schedule
+env/macos-settings.sh     # once, uses sudo: no sleep, no Spotlight, no automatic macOS updates
+bin/bench status
 ```
 
 Optionally put it on `PATH`: `ln -s ~/benchmark-macmini/bin/bench /usr/local/bin/bench`.
-To update: `git pull && ./install.sh`.
 
 Private repositories are fetched with the machine's own git credentials
 (for example `gh auth login && gh auth setup-git` with a read-only token).
+
+## How the machine stays up to date
+
+The repository is the definition of the machine, and every change to the machine is a commit.
+
+- `env/mise.toml` pins the exact .NET SDK versions. [mise](https://mise.jdx.dev/) installs
+  them (official Microsoft builds) into `~/.bench/dotnet`, which `bench` puts first on `PATH`.
+- Renovate opens a pull request when an SDK patch is released. CI provisions a macOS and a
+  Linux runner from scratch with it and runs the end-to-end test; patch updates then merge
+  on their own. A new .NET major is added by hand.
+- Every day at 04:17 a launchd agent runs `env/update.sh` on the machine. If `main` moved, it
+  1. puts `bench` into maintenance mode, so new jobs are refused with the reason,
+  2. waits for the running job to finish,
+  3. pulls, reinstalls the toolchain if `env/mise.toml` changed, and rebuilds `bench`,
+  4. verifies: `bench doctor`, the declared SDKs, and a dry benchmark on every runtime,
+  5. leaves maintenance mode.
+
+  If a step fails, `bench` stays in maintenance mode with the failing step as the reason,
+  and the next run tries again. The log is `~/.bench/update.log`.
+- When the toolchain changes it is rebuilt from nothing, so the installed SDKs and runtimes
+  are exactly the declared ones. Reverting a commit really rolls the runtime back.
+- Each job records the commit the machine was at (`env:` in `bench result` and
+  `bench status`), so a shift in numbers can be matched to an environment change in `git log`.
+
+Useful commands:
+
+```sh
+env/update.sh             # update now if main moved
+env/update.sh --force     # re-apply even if nothing changed
+env/update.sh --no-pull   # apply the current checkout (testing a branch)
+tests/e2e.sh              # end-to-end test of bench against a throwaway repository
+```
+
+Not updated automatically: macOS itself (do it by hand, numbers can shift) and mise.
 
 ## Usage
 
@@ -101,7 +138,7 @@ and `results/`; `repos/` caches fetched repositories.
 | `max_queue` | `20` | Refuse jobs when this many are queued. |
 
 Create `~/.bench/maintenance` (its first line is shown as the reason) to stop accepting
-jobs; delete it to resume. `bench prune [days]` deletes finished jobs older than N days.
+jobs; delete it to resume. While it exists, the daily update is skipped too. `bench prune [days]` deletes finished jobs older than N days.
 
 ## Keeping results stable
 

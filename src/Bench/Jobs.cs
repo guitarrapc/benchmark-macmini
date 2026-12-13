@@ -32,6 +32,9 @@ internal sealed class Job
     public string? Sha { get; set; }
     public string? BaselineSha { get; set; }
     public string? ResolvedProject { get; set; }
+
+    /// <summary>The environment revision of the machine when the job ran.</summary>
+    public string? EnvRevision { get; set; }
     public string? Error { get; set; }
 
     [JsonIgnore]

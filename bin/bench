@@ -12,6 +12,13 @@ root=$(cd -P "$(dirname "$src")/.." && pwd)
 for d in "$HOME/.dotnet" /usr/local/share/dotnet /opt/homebrew/bin /usr/local/bin; do
   [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
 done
+# The toolchain managed by env/update.sh wins over anything else on the machine.
+managed="${BENCH_HOME:-$HOME/.bench}/dotnet"
+if [ -x "$managed/dotnet" ]; then
+  PATH="$managed:$PATH"
+  DOTNET_ROOT="$managed"
+  export DOTNET_ROOT
+fi
 export PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
 dll="$root/artifacts/bench/bench.dll"

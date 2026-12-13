@@ -128,6 +128,7 @@ internal static partial class Cli
         Console.WriteLine($"os:        {RuntimeInformation.OSDescription}");
         Console.WriteLine($"sdks:      {DotnetVersions("--list-sdks", prefix: "")}");
         Console.WriteLine($"runtimes:  {DotnetVersions("--list-runtimes", prefix: "Microsoft.NETCore.App ")}");
+        Console.WriteLine($"env:       {Settings.EnvRevision() ?? "unmanaged"}");
         Console.WriteLine($"load:      {LoadAverage()}");
         Console.WriteLine($"disk free: {Settings.FreeGb()}GB");
         return 0;
@@ -277,6 +278,7 @@ internal static partial class Cli
         if (job.Baseline is not null) Console.WriteLine($"baseline:  {job.Baseline} ({job.BaselineSha ?? "unresolved"})");
         if (job.ResolvedProject is not null) Console.WriteLine($"project:   {job.ResolvedProject}");
         Console.WriteLine($"filter:    {job.Filter}");
+        if (job.EnvRevision is not null) Console.WriteLine($"env:       {job.EnvRevision}");
         if (job.StartedAt is not null) Console.WriteLine($"started:   {job.StartedAt:u}");
         if (job.FinishedAt is not null) Console.WriteLine($"finished:  {job.FinishedAt:u}");
         Console.WriteLine($"artifacts: {results}");

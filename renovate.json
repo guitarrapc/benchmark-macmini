@@ -1,0 +1,31 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "mise": {
+    "enabled": false
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "SDK versions pinned in env/mise.toml, one per line with a renovate comment",
+      "managerFilePatterns": ["/^env/mise\\.toml$/"],
+      "matchStrings": [
+        "\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\",?\\s*# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[a-z-]+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Each line stays on its major; a new .NET major is added by hand",
+      "matchDatasources": ["dotnet-version"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "SDK patch releases merge on their own once CI has provisioned a machine with them",
+      "matchDatasources": ["dotnet-version"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    }
+  ]
+}
