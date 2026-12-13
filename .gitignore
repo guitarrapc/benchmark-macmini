@@ -1,0 +1,5 @@
+artifacts/
+bin/*
+!bin/bench
+obj/
+src/**/bin/

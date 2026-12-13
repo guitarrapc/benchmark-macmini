@@ -1,0 +1,21 @@
+#!/bin/sh
+# Launcher for bench. Builds it on first use; see install.sh.
+src="$0"
+while [ -L "$src" ]; do
+  dir=$(cd -P "$(dirname "$src")" && pwd)
+  src=$(readlink "$src")
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+root=$(cd -P "$(dirname "$src")/.." && pwd)
+
+# Non-login shells (ssh host cmd, agents) often miss the dotnet location.
+for d in "$HOME/.dotnet" /usr/local/share/dotnet /opt/homebrew/bin /usr/local/bin; do
+  [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+done
+export PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+
+dll="$root/artifacts/bench/bench.dll"
+if [ ! -f "$dll" ]; then
+  "$root/install.sh" >&2 || exit 1
+fi
+exec dotnet "$dll" "$@"
