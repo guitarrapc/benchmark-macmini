@@ -126,7 +126,8 @@ internal static partial class Cli
         Console.WriteLine($"arch:      {RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}");
         Console.WriteLine($"cpu:       {CpuName()}");
         Console.WriteLine($"os:        {RuntimeInformation.OSDescription}");
-        Console.WriteLine($"dotnet:    {Worker.Capture("dotnet", "--version") ?? "not found"}");
+        Console.WriteLine($"sdks:      {DotnetVersions("--list-sdks", prefix: "")}");
+        Console.WriteLine($"runtimes:  {DotnetVersions("--list-runtimes", prefix: "Microsoft.NETCore.App ")}");
         Console.WriteLine($"load:      {LoadAverage()}");
         Console.WriteLine($"disk free: {Settings.FreeGb()}GB");
         return 0;
@@ -147,6 +148,18 @@ internal static partial class Cli
         {
             return "unknown";
         }
+    }
+
+    // Lines look like "11.0.101 [/path]" (SDKs) and "Microsoft.NETCore.App 11.0.1 [/path]" (runtimes).
+    private static string DotnetVersions(string option, string prefix)
+    {
+        var versions = (Worker.Capture("dotnet", option) ?? "")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => line.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(line => line[prefix.Length..].Split(' ')[0])
+            .Distinct()
+            .ToList();
+        return versions.Count > 0 ? string.Join(", ", versions) : "not found";
     }
 
     private static string LoadAverage()
