@@ -9,6 +9,8 @@ on:
   schedule:
     - cron: "23 18 * * *" # 03:23 JST, ahead of the machine's 04:17 update
   workflow_dispatch:
+  push:
+    branches: ["claude/test-update-sdk"]
 
 permissions:
   contents: read
