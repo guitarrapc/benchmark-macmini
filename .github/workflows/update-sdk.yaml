@@ -1,0 +1,68 @@
+name: update-sdk
+
+# Keeps the SDK versions pinned in env/mise.toml on the newest patch of their channel.
+# A new version is committed to main only after macOS and Linux runners were provisioned
+# from scratch with it and passed the end-to-end test. The benchmark machine picks the
+# commit up on its next daily update.
+
+on:
+  schedule:
+    - cron: "23 18 * * *" # 03:23 JST, ahead of the machine's 04:17 update
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      patch: ${{ steps.check.outputs.patch }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Look for newer SDKs
+        id: check
+        run: |
+          summary="$(env/sdk-updates.sh --write | paste -sd ';' - | sed -e 's/;/, /g')"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          echo "patch=$(git diff | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          echo "${summary:-No SDK updates.}" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: check
+    if: needs.check.outputs.patch != ''
+    uses: ./.github/workflows/ci.yaml
+    with:
+      patch: ${{ needs.check.outputs.patch }}
+
+  commit:
+    needs: [check, verify]
+    # A manual run from another branch verifies only.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: true
+      - name: Commit to main
+        env:
+          PATCH: ${{ needs.check.outputs.patch }}
+          SUMMARY: ${{ needs.check.outputs.summary }}
+        run: |
+          echo "$PATCH" | base64 --decode | git apply
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update .NET SDK: $SUMMARY"
+          # Fails if main moved meanwhile; the next run starts over from the new main.
+          git push origin HEAD:main

@@ -1,9 +1,12 @@
 # Toolchain of the benchmark machine. env/update.sh installs exactly these versions into
-# $BENCH_HOME/dotnet and removes everything else. Renovate bumps patch versions; adding a
-# new major (for example .NET 12) is a manual edit here and in env/smoke/Smoke.csproj.
+# $BENCH_HOME/dotnet and removes everything else.
+#
+# One exact SDK version per line. The update-sdk workflow moves each line to the newest
+# SDK of its own channel (10.0.x stays 10.0.x). Adding a new major, for example .NET 12,
+# is a manual edit here and in env/smoke/Smoke.csproj.
 
 [tools]
 dotnet = [
-  "11.0.101", # renovate: datasource=dotnet-version depName=dotnet-sdk
-  "10.0.405", # renovate: datasource=dotnet-version depName=dotnet-sdk
+  "11.0.101",
+  "10.0.405",
 ]

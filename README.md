@@ -37,9 +37,10 @@ The repository is the definition of the machine, and every change to the machine
 
 - `env/mise.toml` pins the exact .NET SDK versions. [mise](https://mise.jdx.dev/) installs
   them (official Microsoft builds) into `~/.bench/dotnet`, which `bench` puts first on `PATH`.
-- Renovate opens a pull request when an SDK patch is released. CI provisions a macOS and a
-  Linux runner from scratch with it and runs the end-to-end test; patch updates then merge
-  on their own. A new .NET major is added by hand.
+- The `update-sdk` workflow checks Microsoft's release metadata every day. When a channel
+  has a newer SDK, it provisions a macOS and a Linux runner from scratch with it, runs the
+  end-to-end test, and only then commits the new version to `main`. Each pin stays on its
+  own channel; a new .NET major is added by hand.
 - Every day at 04:17 a launchd agent runs `env/update.sh` on the machine. If `main` moved, it
   1. puts `bench` into maintenance mode, so new jobs are refused with the reason,
   2. waits for the running job to finish,
