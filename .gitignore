@@ -1,0 +1,8 @@
+artifacts/
+bin/*
+!bin/bench
+obj/
+src/**/bin/
+env/smoke/bin/
+tests/fixture/**/bin/
+BenchmarkDotNet.Artifacts/

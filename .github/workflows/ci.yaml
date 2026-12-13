@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      patch:
+        description: Base64 of a git patch to apply before provisioning (used by update-sdk).
+        type: string
+        default: ""
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  provision:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Apply pending change
+        if: inputs.patch != ''
+        env:
+          PATCH: ${{ inputs.patch }}
+        run: |
+          echo "$PATCH" | base64 --decode | git apply
+          git diff --stat
+      # The same path a new benchmark machine takes: mise, pinned SDKs, bench, smoke benchmark.
+      - name: Bootstrap
+        run: env/bootstrap.sh --no-schedule
+      - name: Status
+        run: bin/bench status
+      - name: End-to-end test
+        run: tests/e2e.sh
+      - name: Logs
+        if: failure()
+        run: |
+          cat ~/.bench/smoke.log || true
+          cat ~/.bench/worker.log || true
