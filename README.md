@@ -210,6 +210,9 @@ jobs and to hold the queued ones; delete it to resume (queued jobs start within 
 - Use the machine for nothing else, and disable sleep (`sudo pmset -a sleep 0`), Spotlight
   indexing, automatic updates and Time Machine.
 - Compare with `--baseline` rather than against numbers from an earlier job.
+- Read memory from the `memory:` line of `bench status` and `bench result`, which counts
+  what the OS can reclaim at once. The "Available" figure in a BenchmarkDotNet header on
+  macOS counts only unused pages and looks tiny on a healthy machine.
 - A job runs code from the repository with the permissions of the user running `bench`. Use a
   dedicated non-admin account, keep no other secrets on the machine, and keep
   `allowed_owners` to accounts you control.

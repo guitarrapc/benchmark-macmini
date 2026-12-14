@@ -59,6 +59,10 @@ The binary is `~/benchmark-macmini/bin/bench` unless `bench` is on `PATH`.
    - Always state the machine architecture and runtime from the report header (arm64 Apple
      Silicon results do not transfer to x86, especially for SIMD code).
    - Mention allocation changes as well as time.
+   - Judge memory from the `memory:` line of the result (`82% free of 16 GB when the job
+     started`), not from "Available" in the BenchmarkDotNet header: on macOS that header
+     counts only entirely unused pages and is small even on an idle machine. Only a
+     `memory:` line marked `(low)` is worth raising.
 
 ## Other commands
 

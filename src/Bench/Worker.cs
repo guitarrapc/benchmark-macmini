@@ -101,6 +101,7 @@ internal static partial class Worker
         }
 
         Settings.EnsureDirectories();
+        Cli.CpuName(); // refresh the copy that sandboxed clients read
         while (true)
         {
             using (var held = TryLock(attempts: 10))
@@ -238,6 +239,7 @@ internal static partial class Worker
         job.State = JobState.Running;
         job.StartedAt = DateTimeOffset.UtcNow;
         job.EnvRevision = Settings.EnvRevision();
+        job.MemoryAtStart = Cli.MemoryState();
         JobStore.Save(job);
         Log(job, $"job {job.Id} started: {job.Repo} @ {job.Ref}");
 
