@@ -18,41 +18,14 @@ and a single worker runs jobs one at a time against a commit fetched from GitHub
 the worker uses is declared in this repository and applied to the machine by `env/update.sh`.
 
 ```mermaid
-flowchart TB
-  subgraph clients["Clients"]
-    direction LR
-    shell["Shell on the machine"]
-    ssh["Another machine<br/>over ssh"]
-    claude["Claude Code session<br/>via Remote Control (sandboxed)"]
+flowchart LR
+  client["Clients<br/>shell, ssh, Claude Code"] -- "bench run" --> cli
+  subgraph machine["Benchmark machine (Mac mini)"]
+    cli["bin/bench"] --> worker["worker<br/>one job at a time"] --> home[("~/.bench<br/>results")]
+    update["env/update.sh<br/>daily"] --> home
   end
-
-  subgraph machine["Benchmark machine: Mac mini, dedicated non-admin user"]
-    cli["bin/bench<br/>(CLI)"]
-    requests[("requests dir<br/>{id}.json, {id}.cancel")]
-    workerAgent["launchd<br/>bench-worker agent"]
-    worker["bench worker<br/>one per machine"]
-    home[("~/.bench<br/>jobs, repos, dotnet")]
-    updateAgent["launchd bench-update agent<br/>env/update.sh, daily 04:17"]
-  end
-
-  subgraph github["GitHub"]
-    targets["Benchmarked repositories<br/>(allowed_owners only)"]
-    self["benchmark-macmini<br/>main branch"]
-    actions["Actions<br/>update-sdk + ci"]
-  end
-  metadata["Microsoft .NET<br/>release metadata"]
-
-  clients -- "bench run / status / wait / result" --> cli
-  cli -- "write request" --> requests
-  cli -. "read status and results" .-> home
-  requests -- "change" --> workerAgent -- "start" --> worker
-  requests -- "take and validate again" --> worker
-  worker -- "git fetch branches and tags" --> targets
-  worker -- "dotnet run BenchmarkDotNet,<br/>write log and results" --> home
-  actions -- "newest SDK per channel" --> metadata
-  actions -- "commit verified SDK pin" --> self
-  updateAgent -- "git pull" --> self
-  updateAgent -- "install SDKs, rebuild bench, verify" --> home
+  worker -- "fetch" --> repos["GitHub<br/>benchmarked repos"]
+  update -- "pull" --> self["GitHub<br/>this repo"]
 ```
 
 | Part | Where | Role |
@@ -71,42 +44,35 @@ come back for the result with `bench wait` or `bench result`.
 
 ```mermaid
 sequenceDiagram
-  autonumber
   actor client as Client
   participant cli as bin/bench
-  participant req as requests dir
-  participant agent as launchd bench-worker
-  participant worker as bench worker
-  participant repo as GitHub repository
-  participant job as ~/.bench/jobs/{id}
+  participant worker as worker
+  participant repo as GitHub
+  participant job as jobs/{id}
 
-  client->>cli: bench run owner/repo SHA --baseline main
-  cli->>cli: validate owner, refs, project path<br/>check maintenance, disk, queue
-  cli->>req: write {id}.json
+  client->>cli: bench run repo SHA
+  cli->>worker: request {id}.json
   cli-->>client: job id
-  alt client can write ~/.bench
-    cli->>worker: start worker
-  else sandboxed client
-    req-)agent: directory changed
-    agent->>worker: start worker outside the sandbox
+  worker->>worker: validate again
+  worker->>repo: fetch branches, tags
+  opt --baseline
+    worker->>job: run baseline
   end
-  worker->>worker: take worker.lock, or exit if another worker has it
-  worker->>req: take {id}.json, copy allowed fields, validate again
-  worker->>job: job.json (queued, then running)
-  worker->>repo: git fetch branches and tags into repos/owner/repo.git
-  worker->>worker: resolve ref to a SHA reachable from a branch or tag
-  opt with --baseline
-    worker->>worker: worktree of baseline, dotnet run -c Release
-  end
-  worker->>worker: worktree of target, dotnet run -c Release
-  worker->>job: results/baseline, results/target, compare.md, log.txt
+  worker->>job: run target, compare
   client->>cli: bench wait {id}
-  cli->>job: poll job.json until finished
-  cli-->>client: comparison table and BenchmarkDotNet reports
+  cli->>job: poll
+  cli-->>client: results
 ```
 
+- Before writing the request, `bench run` checks the job (allowed owner, ref and path patterns)
+  and that the machine accepts jobs (no maintenance, enough disk, queue not full).
+- The request is a file in the requests directory. `bin/bench` starts a worker itself when it can
+  write `~/.bench`; otherwise a launchd agent does (see [Sandboxed clients](#sandboxed-clients)).
+  Only the worker holding `worker.lock` runs jobs, so there is never more than one benchmark.
 - Only branches and tags of the repository itself are fetched. A commit that exists only in a fork
   cannot be checked out.
+- Each run is `dotnet run -c Release` in a git worktree of the resolved commit, writing to
+  `results/baseline/` and `results/target/` in the job directory.
 - The baseline and the target run back to back in the same job. `compare.md` calls a benchmark
   `faster` or `slower` only when the confidence intervals of the two means do not overlap.
 - `--disasm` adds `DOTNET_JitDisasm` to the benchmark processes and writes
@@ -119,24 +85,21 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "request file" as request
-  [*] --> request: bench run
-  request --> queued: worker takes it
-  request --> failed: request rejected
-  queued --> running: worker picks the oldest<br/>(not while in maintenance)
-  queued --> canceled: bench cancel
+  [*] --> queued: bench run
+  queued --> running
+  queued --> canceled: cancel
   running --> succeeded
-  running --> failed: build or run error, ref not pushed,<br/>no report, worker died
-  running --> canceled: bench cancel<br/>(process tree killed)
-  running --> timed_out: --timeout reached
-  succeeded --> [*]
-  failed --> [*]
-  canceled --> [*]
-  timed_out --> [*]
+  running --> failed: error
+  running --> canceled: cancel
+  running --> timed_out: timeout
 ```
 
-A request file that the worker has not taken yet is already shown as `queued` by `bench status` and
-`bench list`.
+- A request file that the worker has not taken yet is already shown as `queued` by `bench status`
+  and `bench list`. A request that fails validation in the worker ends as `failed`.
+- `failed` covers a ref that is not pushed, a build or run error, no BenchmarkDotNet report, and a
+  worker that died during the job (found by the next worker).
+- Queued jobs wait while the machine is in maintenance. `cancel` on a running job kills its
+  process tree.
 
 ## Sandboxed clients
 
@@ -147,23 +110,14 @@ client only drops a request file, and a launchd agent starts the worker outside 
 
 ```mermaid
 flowchart LR
-  subgraph sandbox["Sandboxed session commands"]
-    cli["bin/bench<br/>run / cancel / status / wait"]
+  subgraph sandbox["Sandboxed session"]
+    cli["bin/bench"]
   end
-  subgraph shared["Shared folder"]
-    requests[("requests_dir<br/>{id}.json, {id}.cancel")]
+  subgraph machine["Outside the sandbox"]
+    worker["worker<br/>started by launchd"] -- "write" --> home[("~/.bench")]
   end
-  subgraph machine["Outside the sandbox: benchmark user"]
-    agent["launchd<br/>bench-worker agent"]
-    worker["bench worker"]
-    home[("~/.bench<br/>written only by the worker")]
-  end
-
-  cli -- "write" --> requests
+  cli -- "write" --> requests[("requests_dir<br/>in the shared folder")] -- "validate again" --> worker
   cli -. "read only" .-> home
-  requests -- "change" --> agent -- "start" --> worker
-  requests -- "copy allowed fields,<br/>validate again" --> worker
-  worker -- "write" --> home
 ```
 
 A request is untrusted input. The worker copies only the fields a client may choose and applies
@@ -179,38 +133,26 @@ running benchmark.
 
 ```mermaid
 flowchart TB
-  subgraph actions["GitHub Actions: update-sdk, daily"]
+  subgraph actions["GitHub Actions, daily"]
     direction LR
-    check["Newest SDK of each pinned channel<br/>from .NET release metadata"]
-    verify["ci: bootstrap macos-15 and ubuntu-24.04<br/>from scratch, end-to-end test"]
-    commit["Commit env/mise.toml<br/>to main"]
-    check -- "newer SDK" --> verify -- "passed" --> commit
+    check["update-sdk:<br/>newer SDK?"] -- "yes" --> ci["ci: provision macOS<br/>and Linux from scratch"] -- "pass" --> commit["commit the pin<br/>to main"]
   end
-
-  subgraph machine["Benchmark machine: env/update.sh from launchd, daily 04:17"]
-    fetch["git fetch main"]
-    skip(["Up to date: nothing to do"])
-    hold["Maintenance on: new jobs refused, queue held<br/>Wait for the running job, then fast-forward"]
-    subgraph apply["Apply"]
-      direction LR
-      toolchain["Toolchain: if env/mise.toml changed,<br/>rebuild ~/.bench/dotnet from nothing"]
-      build["Rebuild bench"]
-      smoke["Verify: bench doctor, SDKs,<br/>dry benchmark on every runtime"]
-      install["Install the<br/>worker agent"]
-      toolchain --> build --> smoke --> install
-    end
-    done(["Record env-revision, maintenance off,<br/>start queued jobs"])
-    failed(["Maintenance stays on with the failing step<br/>as the reason; the next run retries"])
-
-    fetch -- "main moved" --> hold --> apply
-    fetch -- "no change" --> skip
-    apply -- "all steps passed" --> done
-    apply -. "a step fails" .-> failed
+  subgraph machine["Benchmark machine, daily 04:17"]
+    direction LR
+    fetch["env/update.sh:<br/>main moved?"] -- "yes" --> hold["maintenance on,<br/>wait for idle"] --> apply["SDKs, rebuild,<br/>verify"]
+    apply -- "ok" --> done(["maintenance off"])
+    apply -. "fails" .-> stay(["stay in maintenance,<br/>retry next run"])
   end
-
-  actions -. "new commit on main" .-> fetch
+  actions -.-> machine
 ```
 
+- `update-sdk` checks the .NET release metadata for the newest SDK of each pinned channel, and
+  `ci` bootstraps `macos-15` and `ubuntu-24.04` with it and runs the end-to-end test.
+- On the machine, "maintenance on" means new jobs are refused and queued ones are held. The
+  update then fast-forwards the checkout, installs the SDKs if `env/mise.toml` changed, rebuilds
+  `bench`, verifies (`bench doctor`, the declared SDKs, a dry benchmark on every runtime) and
+  installs the worker agent. On success it records `env-revision` and starts queued jobs; on
+  failure the maintenance file names the failing step.
 - The toolchain is rebuilt from nothing when it changes, so the installed SDKs and runtimes are
   exactly the declared ones. Reverting a commit rolls the runtime back.
 - If the running job does not finish within 6 hours, the update removes its maintenance file
