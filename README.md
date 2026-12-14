@@ -16,6 +16,53 @@ from a coding agent.
 It is a .NET 11 console app. `env/` holds the definition of the machine it runs on: the
 pinned .NET SDKs and the script that keeps the machine in sync with this repository.
 
+## Architecture
+
+Clients only talk to `bin/bench` on the benchmark machine. It writes a request, a single worker
+runs the job against a pushed commit fetched from GitHub, and the results stay on the machine. The
+toolchain is declared in this repository and applied to the machine every day.
+
+```mermaid
+flowchart TB
+  subgraph clients["Clients"]
+    direction LR
+    shell["Shell on the machine"]
+    ssh["Another machine<br/>over ssh"]
+    claude["Claude Code session<br/>via Remote Control (sandboxed)"]
+  end
+
+  subgraph machine["Benchmark machine: Mac mini, dedicated non-admin user"]
+    cli["bin/bench<br/>(CLI)"]
+    requests[("requests dir<br/>{id}.json, {id}.cancel")]
+    workerAgent["launchd<br/>bench-worker agent"]
+    worker["bench worker<br/>one per machine"]
+    home[("~/.bench<br/>jobs, repos, dotnet")]
+    updateAgent["launchd bench-update agent<br/>env/update.sh, daily 04:17"]
+  end
+
+  subgraph github["GitHub"]
+    targets["Benchmarked repositories<br/>(allowed_owners only)"]
+    self["benchmark-macmini<br/>main branch"]
+    actions["Actions<br/>update-sdk + ci"]
+  end
+  metadata["Microsoft .NET<br/>release metadata"]
+
+  clients -- "bench run / status / wait / result" --> cli
+  cli -- "write request" --> requests
+  cli -. "read status and results" .-> home
+  requests -- "change" --> workerAgent -- "start" --> worker
+  requests -- "take and validate again" --> worker
+  worker -- "git fetch branches and tags" --> targets
+  worker -- "dotnet run BenchmarkDotNet,<br/>write log and results" --> home
+  actions -- "newest SDK per channel" --> metadata
+  actions -- "commit verified SDK pin" --> self
+  updateAgent -- "git pull" --> self
+  updateAgent -- "install SDKs, rebuild bench, verify" --> home
+```
+
+[docs/architecture.md](docs/architecture.md) has more diagrams: how a job runs, job states,
+sandboxed clients, the daily update, and the state kept on disk.
+
 ## Setup on the benchmark machine
 
 Needs git and curl (macOS: `xcode-select --install`). Everything else is installed for you.
