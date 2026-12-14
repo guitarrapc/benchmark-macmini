@@ -2,7 +2,7 @@
 # First-time setup of a benchmark machine. Safe to run again.
 #
 #   env/bootstrap.sh                 install mise, apply the environment, schedule daily updates
-#   env/bootstrap.sh --no-schedule   same, without the launchd schedule (CI, Linux)
+#   env/bootstrap.sh --no-schedule   same, without any launchd agent (CI, Linux)
 #
 # Needs git and curl. Nothing here uses sudo; machine-wide settings are in
 # env/macos-settings.sh.
@@ -29,6 +29,7 @@ if ! command -v mise >/dev/null 2>&1; then
   curl -fsSL https://mise.run | sh
 fi
 
+if [ "$schedule" -eq 0 ]; then export BENCH_NO_AGENTS=1; fi
 "$root/env/update.sh" --no-pull --force
 
 if [ "$schedule" -eq 1 ] && [ "$(uname -s)" = "Darwin" ]; then

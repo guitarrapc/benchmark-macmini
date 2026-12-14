@@ -17,9 +17,16 @@ internal static partial class Worker
         public string State { get; } = state;
     }
 
-    /// <summary>Starts a worker that outlives the calling process and its terminal.</summary>
+    /// <summary>
+    /// Starts a worker that outlives the calling process and its terminal. Does nothing
+    /// when this process may not write $BENCH_HOME (a sandboxed client): a worker started
+    /// from there would be confined the same way, so the machine's own launchd agent,
+    /// which watches the requests directory, starts it instead.
+    /// </summary>
     public static void Spawn()
     {
+        if (Environment.GetEnvironmentVariable("BENCH_NO_SPAWN") == "1" || !CanWriteHome()) return;
+
         var self = Environment.ProcessPath ?? "dotnet";
         var dll = typeof(Worker).Assembly.Location;
         var psi = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
@@ -38,10 +45,48 @@ internal static partial class Worker
         shell?.WaitForExit();
     }
 
+    private static bool CanWriteHome()
+    {
+        try
+        {
+            Directory.CreateDirectory(Settings.Home);
+            using var probe = new FileStream(Settings.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return true; // locked by a running worker, so it is writable
+        }
+    }
+
+    /// <summary>
+    /// Whether a worker is running, judged from its heartbeat file so that a client which
+    /// can only read $BENCH_HOME gets the same answer as everyone else.
+    /// </summary>
     public static bool IsAlive()
     {
-        using var held = TryLock(attempts: 1);
-        return held is null;
+        try
+        {
+            return File.Exists(Settings.HeartbeatFile)
+                && DateTime.UtcNow - File.GetLastWriteTimeUtc(Settings.HeartbeatFile) < TimeSpan.FromSeconds(15);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static DateTime lastBeat;
+
+    private static void Beat()
+    {
+        if (DateTime.UtcNow - lastBeat < TimeSpan.FromSeconds(2)) return;
+        lastBeat = DateTime.UtcNow;
+        File.WriteAllText(Settings.HeartbeatFile, lastBeat.ToString("O"));
     }
 
     public static int Run()
@@ -61,21 +106,100 @@ internal static partial class Worker
             using (var held = TryLock(attempts: 10))
             {
                 if (held is null) return 0; // another worker owns the queue
-
-                // We hold the lock, so a job still marked running lost its worker.
-                foreach (var orphan in JobStore.All().Where(j => j.State == JobState.Running))
+                try
                 {
-                    Finish(orphan, JobState.Failed, "worker died while the job was running");
+                    Beat();
+
+                    // We hold the lock, so a job still marked running lost its worker.
+                    foreach (var orphan in JobStore.All().Where(j => j.State == JobState.Running))
+                    {
+                        Finish(orphan, JobState.Failed, "worker died while the job was running");
+                    }
+
+                    while (NextJob() is { } job)
+                    {
+                        RunJob(job);
+                    }
                 }
-
-                while (JobStore.All().FirstOrDefault(j => j.State == JobState.Queued) is { } job)
+                finally
                 {
-                    RunJob(job);
+                    File.Delete(Settings.HeartbeatFile);
                 }
             }
 
             // A job may have been queued between the last check and the unlock.
-            if (!JobStore.All().Any(j => j.State == JobState.Queued)) return 0;
+            if (OnHold() || !JobStore.All().Any(j => j.State == JobState.Queued)) return 0;
+        }
+    }
+
+    /// <summary>Queued jobs wait while the machine is in maintenance mode (for example during an update).</summary>
+    private static bool OnHold() => File.Exists(Settings.MaintenanceFile);
+
+    private static Job? NextJob()
+    {
+        Beat();
+        Ingest();
+        if (OnHold()) return null;
+        return JobStore.All().FirstOrDefault(j => j.State == JobState.Queued && JobStore.Exists(j.Id));
+    }
+
+    /// <summary>
+    /// Turns request files into jobs. A request is untrusted input: only the fields a client
+    /// may choose are copied, and they are validated again here.
+    /// </summary>
+    private static void Ingest()
+    {
+        foreach (var id in JobStore.RequestIds(".json").ToList())
+        {
+            var path = JobStore.RequestPath(id);
+            try
+            {
+                var request = JobStore.ReadRequest(id);
+                if (request is null || !JobStore.IsValidId(id) || JobStore.Exists(id))
+                {
+                    File.Move(path, path + ".rejected", overwrite: true);
+                    continue;
+                }
+
+                var job = new Job
+                {
+                    Id = id,
+                    Repo = request.Repo ?? "",
+                    Ref = request.Ref ?? "",
+                    Baseline = request.Baseline,
+                    Project = request.Project,
+                    Filter = request.Filter ?? "",
+                    Disasm = request.Disasm,
+                    TimeoutMinutes = request.TimeoutMinutes,
+                    ExtraArgs = request.ExtraArgs ?? [],
+                    CreatedAt = DateTimeOffset.UtcNow,
+                };
+                try
+                {
+                    Cli.Validate(job);
+                    JobStore.Save(job);
+                }
+                catch (UsageException ex)
+                {
+                    JobStore.Save(job);
+                    Finish(job, JobState.Failed, $"request rejected: {ex.Message}");
+                }
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[worker] cannot take request {id}: {ex.Message}");
+            }
+        }
+
+        // Cancel requests for jobs that are not running are settled here; a running job is
+        // stopped by Exec.
+        foreach (var id in JobStore.RequestIds(".cancel").ToList())
+        {
+            var job = JobStore.Exists(id) ? JobStore.Load(id) : null;
+            if (job is { State: JobState.Running }) continue;
+            if (job is { State: JobState.Queued }) Finish(job, JobState.Canceled);
+            else File.Delete(JobStore.CancelRequestPath(id));
         }
     }
 
@@ -103,6 +227,7 @@ internal static partial class Worker
         job.FinishedAt = DateTimeOffset.UtcNow;
         JobStore.Save(job);
         Log(job, $"job finished: {state}{(error is null ? "" : $" ({error})")}");
+        File.Delete(JobStore.CancelRequestPath(job.Id));
     }
 
     private static void Log(Job job, string message) =>
@@ -110,12 +235,6 @@ internal static partial class Worker
 
     private static void RunJob(Job job)
     {
-        if (File.Exists(JobStore.CancelMarker(job.Id)))
-        {
-            Finish(job, JobState.Canceled);
-            return;
-        }
-
         job.State = JobState.Running;
         job.StartedAt = DateTimeOffset.UtcNow;
         job.EnvRevision = Settings.EnvRevision();
@@ -316,7 +435,8 @@ internal static partial class Worker
         string? stopped = null;
         while (!process.WaitForExit(500))
         {
-            if (File.Exists(JobStore.CancelMarker(job.Id))) stopped = JobState.Canceled;
+            Beat();
+            if (JobStore.IsCancelRequested(job.Id)) stopped = JobState.Canceled;
             else if (DateTimeOffset.UtcNow >= deadline) stopped = JobState.TimedOut;
             if (stopped is null) continue;
             try
@@ -331,7 +451,7 @@ internal static partial class Worker
         }
         process.WaitForExit(); // also drains the output handlers
 
-        if (stopped is null && File.Exists(JobStore.CancelMarker(job.Id))) stopped = JobState.Canceled;
+        if (stopped is null && JobStore.IsCancelRequested(job.Id)) stopped = JobState.Canceled;
         if (stopped == JobState.Canceled) throw new JobStopped(JobState.Canceled, "canceled");
         if (stopped == JobState.TimedOut)
         {

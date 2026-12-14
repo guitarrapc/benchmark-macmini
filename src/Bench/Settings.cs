@@ -16,12 +16,19 @@ internal static class Settings
     public static readonly string ConfigFile = Path.Combine(Home, "config");
     public static readonly string MaintenanceFile = Path.Combine(Home, "maintenance");
     public static readonly string EnvRevisionFile = Path.Combine(Home, "env-revision");
+    public static readonly string HeartbeatFile = Path.Combine(Home, "worker.heartbeat");
 
     private static readonly Dictionary<string, string> Config = LoadConfig();
 
     /// <summary>GitHub owners whose repositories may be benchmarked.</summary>
     public static string[] AllowedOwners =>
         Get("allowed_owners", "guitarrapc").Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// Where clients drop job and cancel requests for the worker. It can live outside
+    /// $BENCH_HOME so that a sandboxed client, which cannot write there, can still submit.
+    /// </summary>
+    public static string RequestsDir => Path.GetFullPath(Get("requests_dir", Path.Combine(Home, "requests")));
 
     public static string GitBase => Get("git_base", "https://github.com").TrimEnd('/');
     public static int MinFreeGb => GetInt("min_free_gb", 5);
@@ -30,9 +37,17 @@ internal static class Settings
 
     public static void EnsureDirectories()
     {
-        Directory.CreateDirectory(JobsDir);
-        Directory.CreateDirectory(ReposDir);
-        Directory.CreateDirectory(WorkDir);
+        foreach (var dir in new[] { JobsDir, ReposDir, WorkDir, RequestsDir })
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // A sandboxed client may only read $BENCH_HOME; the worker creates these.
+            }
+        }
     }
 
     /// <summary>The repository commit that env/update.sh last applied to this machine, if any.</summary>

@@ -182,17 +182,76 @@ verify() {
     die "smoke benchmark produced no report; see $BENCH_HOME/smoke.log"
 }
 
+# The worker agent lets clients that cannot start a worker themselves (a sandboxed Claude
+# session may only drop a request file) get their jobs run: launchd starts the worker,
+# outside any sandbox, whenever the requests directory changes.
+install_worker_agent() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  [ "${BENCH_NO_AGENTS:-}" = "1" ] && return 0
+  local label="com.github.guitarrapc.bench-worker"
+  local plist="$HOME/Library/LaunchAgents/$label.plist"
+  local domain; domain="gui/$(id -u)"
+  local requests; requests="$("$root/bin/bench" requests-dir)"
+  mkdir -p "$requests" "$(dirname "$plist")"
+  cat > "$plist.new" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$root/bin/bench</string>
+    <string>worker</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>BENCH_HOME</key>
+    <string>$BENCH_HOME</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>WatchPaths</key>
+  <array>
+    <string>$requests</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>$BENCH_HOME/worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>$BENCH_HOME/worker.log</string>
+</dict>
+</plist>
+PLIST
+  if [ -f "$plist" ] && cmp -s "$plist.new" "$plist" && launchctl print "$domain/$label" >/dev/null 2>&1; then
+    rm -f "$plist.new"
+    return 0
+  fi
+  mv "$plist.new" "$plist"
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  launchctl bootstrap "$domain" "$plist"
+  log "worker agent installed; watching $requests"
+}
+
 apply() {
   [ "${BENCH_UPDATE_LOCKED:-}" = "1" ] || die "--apply is internal; run env/update.sh without it"
   trap on_exit EXIT
 
-  step="install toolchain"; install_toolchain
-  step="build bench";       "$root/install.sh"
-  step="verify";            verify
+  step="install toolchain";    install_toolchain
+  step="build bench";          "$root/install.sh"
+  step="verify";               verify
+  step="install worker agent"; install_worker_agent
 
   step="finish"
   revision > "$revision_file"
   rm -f "$maintenance"
+  "$root/bin/bench" kick   # jobs that were queued during the update
   log "done: $(revision); SDKs $(declared_sdks | tr '\n' ' ')"
 }
 
