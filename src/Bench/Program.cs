@@ -146,6 +146,7 @@ internal static partial class Cli
         Console.WriteLine($"sdks:      {DotnetVersions("--list-sdks", prefix: "")}");
         Console.WriteLine($"runtimes:  {DotnetVersions("--list-runtimes", prefix: "Microsoft.NETCore.App ")}");
         Console.WriteLine($"env:       {Settings.EnvRevision() ?? "unmanaged"}");
+        Console.WriteLine($"memory:    {MemoryState() ?? "unknown"}");
         Console.WriteLine($"load:      {LoadAverage()}");
         Console.WriteLine($"disk free: {Settings.FreeGb()}GB");
         return 0;
@@ -204,6 +205,44 @@ internal static partial class Cli
             .Distinct()
             .ToList();
         return versions.Count > 0 ? string.Join(", ", versions) : "not found";
+    }
+
+    /// <summary>
+    /// How much memory the system could hand out right now, for example "82% free of 16 GB".
+    /// This counts memory the OS can reclaim at once (file cache, purgeable pages), unlike
+    /// the "Available" figure in a BenchmarkDotNet header on macOS, which counts only pages
+    /// that are entirely unused and so looks alarmingly small on a healthy machine.
+    /// </summary>
+    public static string? MemoryState()
+    {
+        long totalBytes;
+        int freePercent;
+        if (OperatingSystem.IsMacOS())
+        {
+            // "The system has 17179869184 (...)" and "System-wide memory free percentage: 82%"
+            var output = Worker.Capture("memory_pressure", "-Q") ?? "";
+            var total = Regex.Match(output, @"The system has (\d+)");
+            var free = Regex.Match(output, @"free percentage:\s*(\d+)%");
+            if (!total.Success || !free.Success) return null;
+            totalBytes = long.Parse(total.Groups[1].Value);
+            freePercent = int.Parse(free.Groups[1].Value);
+        }
+        else
+        {
+            try
+            {
+                long Kb(string key) => long.Parse(Regex.Match(
+                    File.ReadLines("/proc/meminfo").First(l => l.StartsWith(key + ":", StringComparison.Ordinal)), @"\d+").Value);
+                totalBytes = Kb("MemTotal") * 1024;
+                freePercent = (int)(Kb("MemAvailable") * 100 / Kb("MemTotal"));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException)
+            {
+                return null;
+            }
+        }
+        var gb = Math.Round(totalBytes / (1024.0 * 1024 * 1024));
+        return $"{freePercent}% free of {gb} GB{(freePercent < 15 ? " (low)" : "")}";
     }
 
     private static string LoadAverage()
@@ -335,6 +374,7 @@ internal static partial class Cli
         if (job.ResolvedProject is not null) Console.WriteLine($"project:   {job.ResolvedProject}");
         Console.WriteLine($"filter:    {job.Filter}");
         if (job.EnvRevision is not null) Console.WriteLine($"env:       {job.EnvRevision}");
+        if (job.MemoryAtStart is not null) Console.WriteLine($"memory:    {job.MemoryAtStart} when the job started");
         if (job.StartedAt is not null) Console.WriteLine($"started:   {job.StartedAt:u}");
         if (job.FinishedAt is not null) Console.WriteLine($"finished:  {job.FinishedAt:u}");
         Console.WriteLine($"artifacts: {results}");

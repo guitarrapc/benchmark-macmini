@@ -35,6 +35,9 @@ internal sealed class Job
 
     /// <summary>The environment revision of the machine when the job ran.</summary>
     public string? EnvRevision { get; set; }
+
+    /// <summary>Memory state of the machine when the job started, see <c>Cli.MemoryState</c>.</summary>
+    public string? MemoryAtStart { get; set; }
     public string? Error { get; set; }
 
     [JsonIgnore]

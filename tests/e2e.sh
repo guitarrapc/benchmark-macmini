@@ -56,6 +56,8 @@ missing="$("$bench" run guitarrapc/sample no-such-branch)"
 
 "$bench" wait "$first" > "$tmp/first.txt" || { cat "$tmp/first.txt"; "$bench" log "$first" | tail -n 40; fail "first job failed"; }
 grep -q '^## Comparison' "$tmp/first.txt" || fail "no comparison table"
+grep -Eq '^memory:    [0-9]+% free of [0-9]+ GB' "$tmp/first.txt" || fail "no memory state in the result"
+"$bench" status | grep -Eq '^memory:    [0-9]+% free of [0-9]+ GB' || fail "no memory state in status"
 grep -q 'SumBench.Sum' "$tmp/first.txt" || fail "comparison misses SumBench.Sum"
 grep -q 'Assembly listing for method SumBench:Sum' "$BENCH_HOME/jobs/$first/results/target/jitdisasm.txt" || fail "no disassembly"
 
