@@ -10,6 +10,8 @@ from a coding agent.
   it accepts jobs.
 - **A/B in one job**: `--baseline` runs both refs back to back and prints a comparison.
 - **Any repository**: jobs name a GitHub repository and ref; nothing is registered per repository.
+- **Works from a sandbox**: a client only drops a request file; the worker validates it and
+  runs outside the client's sandbox.
 
 It is a .NET 11 console app. `env/` holds the definition of the machine it runs on: the
 pinned .NET SDKs and the script that keeps the machine in sync with this repository.
@@ -120,13 +122,27 @@ from other repositories, install it for your user:
 mkdir -p ~/.claude/skills && ln -s ~/benchmark-macmini/.claude/skills/bench ~/.claude/skills/bench
 ```
 
-A cloud session reaches the machine by attaching to this folder through Remote Control
-(Claude desktop app on the Mac mini, or `claude remote-control` in `~/benchmark-macmini`).
+A cloud session reaches the machine through Remote Control: the Claude desktop app on the
+Mac mini shares a folder (for example `~/claude`), and the session runs commands there.
+Those commands are sandboxed: they can read `~/.bench` but write only inside the shared
+folder. So point the requests directory into the shared folder, once:
+
+```sh
+echo "requests_dir=$HOME/claude/bench-requests" >> ~/.bench/config
+env/update.sh --force      # reinstalls the worker agent so it watches that directory
+```
+
+After that `~/benchmark-macmini/bin/bench run ...` works from the session: it writes
+`<id>.json` into the requests directory, and a launchd agent starts the worker, outside
+the sandbox, as soon as the directory changes. The worker copies only the fields a client
+may choose and validates them again, so a request cannot do more than `bench run` can.
 
 ## Configuration
 
 State lives in `$BENCH_HOME` (default `~/.bench`): `jobs/<id>/` holds `job.json`, `log.txt`
-and `results/`; `repos/` caches fetched repositories.
+and `results/`; `repos/` caches fetched repositories. Only the worker writes there.
+Clients ask through files in the requests directory: `<id>.json` for a job, `<id>.cancel`
+to cancel one.
 
 `~/.bench/config` is optional, `key=value` per line:
 
@@ -134,12 +150,13 @@ and `results/`; `repos/` caches fetched repositories.
 |---|---|---|
 | `allowed_owners` | `guitarrapc` | Comma-separated GitHub owners whose repositories may run. |
 | `git_base` | `https://github.com` | Base URL repositories are fetched from. |
+| `requests_dir` | `~/.bench/requests` | Where clients drop requests. Put it inside the shared folder for sandboxed clients. |
 | `timeout_minutes` | `60` | Default job timeout. |
 | `min_free_gb` | `5` | Refuse jobs below this much free disk. |
 | `max_queue` | `20` | Refuse jobs when this many are queued. |
 
 Create `~/.bench/maintenance` (its first line is shown as the reason) to stop accepting
-jobs; delete it to resume. While it exists, the daily update is skipped too. `bench prune [days]` deletes finished jobs older than N days.
+jobs and to hold the queued ones; delete it to resume (queued jobs start within a minute). While it exists, the daily update is skipped too. `bench prune [days]` deletes finished jobs older than N days.
 
 ## Keeping results stable
 

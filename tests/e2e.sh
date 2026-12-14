@@ -35,7 +35,9 @@ cp -R "$root/tests/fixture/." "$tmp/src/"
   git -c user.name=e2e -c user.email=e2e@example.com commit -q -am change
   git clone -q --bare . "$tmp/remotes/guitarrapc/sample.git"
 )
-printf 'git_base=file://%s/remotes\ntimeout_minutes=20\n' "$tmp" > "$BENCH_HOME/config"
+# Requests go to a directory outside BENCH_HOME, as on a machine with sandboxed clients.
+printf 'git_base=file://%s/remotes\ntimeout_minutes=20\nrequests_dir=%s/inbox\n' "$tmp" "$tmp" > "$BENCH_HOME/config"
+[ "$("$bench" requests-dir)" = "$tmp/inbox" ] || fail "requests_dir not honored"
 
 "$bench" doctor
 "$bench" status | grep -q '^state:     idle' || fail "not idle at start"
@@ -71,6 +73,29 @@ done
 "$bench" cancel "$running"
 "$bench" wait "$running" > /dev/null 2>&1 && fail "canceled running job reported success"
 [ "$(field "$running" state)" = "canceled" ] || fail "running job is $(field "$running" state), expected canceled"
+
+echo "e2e: a client that cannot start the worker, and a request that breaks the rules"
+sleep 3   # let the previous worker exit, so that only the explicit run below takes the request
+sandboxed="$(BENCH_NO_SPAWN=1 "$bench" run guitarrapc/sample main --filter '*Linq*' -- --job dry)"
+[ -f "$tmp/inbox/$sandboxed.json" ] || fail "no request file"
+[ "$(field "$sandboxed" state)" = "queued" ] || fail "pending request is $(field "$sandboxed" state), expected queued"
+"$bench" status | grep -q '^queued:    1' || fail "pending request not counted as queued"
+printf '{"repo":"evil/repo","ref":"main","filter":"*","timeoutMinutes":5}' > "$tmp/inbox/20000101-000000-1.json"
+"$bench" worker   # what the launchd agent runs when the requests directory changes
+[ "$(field "$sandboxed" state)" = "succeeded" ] || { "$bench" log "$sandboxed" | tail -n 30; fail "sandboxed job is $(field "$sandboxed" state)"; }
+[ "$(field 20000101-000000-1 state)" = "failed" ] || fail "forged request was not rejected"
+("$bench" result 20000101-000000-1 || true) | grep -q 'request rejected' || fail "forged request has no rejection reason"
+[ -z "$(ls -A "$tmp/inbox")" ] || fail "requests directory not emptied"
+
+echo "e2e: queued jobs wait during maintenance"
+held="$(BENCH_NO_SPAWN=1 "$bench" run guitarrapc/sample main --filter '*Linq*' -- --job dry)"
+echo "e2e test" > "$BENCH_HOME/maintenance"
+if "$bench" run guitarrapc/sample main 2>/dev/null; then fail "job accepted during maintenance"; fi
+"$bench" worker
+[ "$(field "$held" state)" = "queued" ] || fail "job ran during maintenance: $(field "$held" state)"
+rm "$BENCH_HOME/maintenance"
+"$bench" kick
+"$bench" wait "$held" > /dev/null 2>&1 || fail "held job did not succeed after maintenance"
 
 sleep 2
 "$bench" status | grep -q '^state:     idle' || fail "not idle at the end"

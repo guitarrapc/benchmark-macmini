@@ -18,6 +18,8 @@ try
         "prune" => Cli.Prune(rest),
         "doctor" => Cli.Doctor(),
         "worker" => Worker.Run(),
+        "kick" => Cli.Kick(),
+        "requests-dir" => Cli.RequestsDir(),
         "version" or "--version" => Cli.Version(),
         null or "help" or "-h" or "--help" => Cli.Usage(Console.Out, 0),
         var unknown => Cli.Fail($"unknown command: {unknown}"),
@@ -66,6 +68,8 @@ internal static partial class Cli
               bench prune [days]               delete finished jobs older than N days (30)
               bench doctor                     check prerequisites
 
+            Jobs wait while $BENCH_HOME/maintenance exists.
+
             exit codes: 0 ok, 1 job failed, 2 usage error, 3 job not finished, 4 not accepting
             state lives in $BENCH_HOME (default ~/.bench)
             """);
@@ -76,6 +80,19 @@ internal static partial class Cli
     {
         Console.Error.WriteLine($"bench: {message}");
         return 2;
+    }
+
+    /// <summary>Starts a worker if this process is allowed to (used after maintenance ends).</summary>
+    public static int Kick()
+    {
+        Worker.Spawn();
+        return 0;
+    }
+
+    public static int RequestsDir()
+    {
+        Console.WriteLine(Settings.RequestsDir);
+        return 0;
     }
 
     public static int Version()
@@ -226,15 +243,28 @@ internal static partial class Cli
 
         job.Id = JobStore.NewId();
         job.CreatedAt = DateTimeOffset.UtcNow;
-        JobStore.Save(job);
+        JobStore.Submit(job);
         Worker.Spawn();
 
         Console.WriteLine(job.Id);
         return wait ? Wait([job.Id]) : 0;
     }
 
-    private static void Validate(Job job)
+    /// <summary>The rules a job must meet. The worker applies them again to every request it picks up.</summary>
+    public static void Validate(Job job)
     {
+        if (job.Filter is not { Length: > 0 } || job.Filter.Contains('\n') || (job.Disasm?.Contains('\n') ?? false))
+        {
+            throw new UsageException("filter and disasm must be single-line and filter must not be empty");
+        }
+        if (job.ExtraArgs.Any(arg => arg is null))
+        {
+            throw new UsageException("extra arguments must be strings");
+        }
+        if (job.TimeoutMinutes is < 1 or > 24 * 60)
+        {
+            throw new UsageException("timeout must be between 1 minute and 24 hours");
+        }
         if (!RepoPattern().IsMatch(job.Repo) || job.Repo.Contains(".."))
         {
             throw new UsageException($"invalid repo: {job.Repo} (expected owner/name)");
@@ -397,8 +427,8 @@ internal static partial class Cli
             Console.WriteLine($"job {job.Id} already {job.State}");
             return 0;
         }
-        // The worker owns job.json: it sees the marker, kills the process tree and records the state.
-        File.WriteAllText(JobStore.CancelMarker(job.Id), "");
+        // The worker owns the job: it sees the request, kills the process tree and records the state.
+        JobStore.RequestCancel(job.Id);
         Worker.Spawn();
         Console.WriteLine($"cancel requested for {job.Id}");
         return 0;
@@ -417,7 +447,7 @@ internal static partial class Cli
         var days = 30;
         if (args.Length > 0 && !int.TryParse(args[0], out days)) throw new UsageException("usage: bench prune [days]");
         var cutoff = DateTimeOffset.UtcNow.AddDays(-days);
-        foreach (var job in JobStore.All().Where(j => j.IsTerminal && (j.FinishedAt ?? j.CreatedAt) < cutoff))
+        foreach (var job in JobStore.All().Where(j => JobStore.Exists(j.Id) && j.IsTerminal && (j.FinishedAt ?? j.CreatedAt) < cutoff))
         {
             Directory.Delete(JobStore.Dir(job.Id), recursive: true);
             Console.WriteLine($"removed {job.Id}");
@@ -438,6 +468,7 @@ internal static partial class Cli
         Console.WriteLine($"ok    home: {Settings.Home} ({Settings.FreeGb()}GB free)");
         Console.WriteLine($"ok    allowed owners: {string.Join(',', Settings.AllowedOwners)}");
         Console.WriteLine($"ok    git base: {Settings.GitBase}");
+        Console.WriteLine($"ok    requests: {Settings.RequestsDir}");
         if (File.Exists(Settings.MaintenanceFile)) Console.WriteLine($"warn  maintenance mode is on: {Settings.MaintenanceFile}");
         if (OperatingSystem.IsMacOS())
         {

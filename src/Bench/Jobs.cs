@@ -49,8 +49,10 @@ internal sealed class Job
 }
 
 /// <summary>
-/// One directory per job: job.json, log.txt, results/. After a job is created only the
-/// worker rewrites job.json; other processes ask for cancellation with a marker file.
+/// One directory per job: job.json, log.txt, results/. Only the worker writes there.
+/// Clients talk to the worker through files in the requests directory: "id.json" asks for
+/// a job, "id.cancel" asks to cancel one. A request counts as a queued job until the
+/// worker has turned it into a job directory.
 /// </summary>
 internal static class JobStore
 {
@@ -64,7 +66,11 @@ internal static class JobStore
     public static string Dir(string id) => Path.Combine(Settings.JobsDir, id);
     public static string LogPath(string id) => Path.Combine(Dir(id), "log.txt");
     public static string ResultsDir(string id) => Path.Combine(Dir(id), "results");
-    public static string CancelMarker(string id) => Path.Combine(Dir(id), "cancel");
+    public static string RequestPath(string id) => Path.Combine(Settings.RequestsDir, id + ".json");
+    public static string CancelRequestPath(string id) => Path.Combine(Settings.RequestsDir, id + ".cancel");
+
+    public static bool Exists(string id) => File.Exists(Path.Combine(Dir(id), "job.json"));
+    public static bool IsCancelRequested(string id) => File.Exists(CancelRequestPath(id));
 
     public static string NewId() => $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}";
 
@@ -74,17 +80,55 @@ internal static class JobStore
     public static Job? Load(string id)
     {
         if (!IsValidId(id)) return null;
-        var path = Path.Combine(Dir(id), "job.json");
-        if (!File.Exists(path)) return null;
+        return ReadFile(Path.Combine(Dir(id), "job.json")) ?? ReadRequest(id);
+    }
+
+    /// <summary>A request the worker has not picked up yet, shown as a queued job.</summary>
+    public static Job? ReadRequest(string id)
+    {
+        var request = ReadFile(RequestPath(id));
+        if (request is null) return null;
+        request.Id = id;
+        request.State = JobState.Queued;
+        return request;
+    }
+
+    private static Job? ReadFile(string path)
+    {
         try
         {
-            return JsonSerializer.Deserialize<Job>(File.ReadAllText(path), Json);
+            return File.Exists(path) ? JsonSerializer.Deserialize<Job>(File.ReadAllText(path), Json) : null;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
     }
+
+    /// <summary>Asks the worker to run a job.</summary>
+    public static void Submit(Job job)
+    {
+        Directory.CreateDirectory(Settings.RequestsDir);
+        var tmp = Path.Combine(Settings.RequestsDir, $".{job.Id}.tmp");
+        File.WriteAllText(tmp, JsonSerializer.Serialize(job, Json));
+        File.Move(tmp, RequestPath(job.Id), overwrite: true);
+    }
+
+    /// <summary>Asks the worker to cancel a job.</summary>
+    public static void RequestCancel(string id)
+    {
+        Directory.CreateDirectory(Settings.RequestsDir);
+        File.WriteAllText(CancelRequestPath(id), "");
+    }
+
+    public static IEnumerable<string> RequestIds(string extension) =>
+        Directory.Exists(Settings.RequestsDir)
+            ? Directory.GetFiles(Settings.RequestsDir, "*" + extension)
+                .Select(Path.GetFileNameWithoutExtension)
+                .OfType<string>()
+                .Where(id => !id.StartsWith('.'))
+                .Order(StringComparer.Ordinal)
+            : [];
 
     public static void Save(Job job)
     {
@@ -95,16 +139,16 @@ internal static class JobStore
         File.Move(tmp, path, overwrite: true);
     }
 
-    /// <summary>All jobs, oldest first (ids sort chronologically).</summary>
+    /// <summary>All jobs and pending requests, oldest first (ids sort chronologically).</summary>
     public static List<Job> All()
     {
-        if (!Directory.Exists(Settings.JobsDir)) return [];
-        return Directory.GetDirectories(Settings.JobsDir)
-            .Select(Path.GetFileName)
-            .Order(StringComparer.Ordinal)
-            .Select(id => Load(id!))
-            .OfType<Job>()
-            .ToList();
+        var ids = new SortedSet<string>(StringComparer.Ordinal);
+        if (Directory.Exists(Settings.JobsDir))
+        {
+            foreach (var dir in Directory.GetDirectories(Settings.JobsDir)) ids.Add(Path.GetFileName(dir));
+        }
+        foreach (var id in RequestIds(".json")) ids.Add(id);
+        return ids.Select(Load).OfType<Job>().ToList();
     }
 
     public static void AppendLog(string id, string line)

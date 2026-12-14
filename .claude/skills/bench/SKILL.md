@@ -14,7 +14,11 @@ project, and keeps the result on the machine. Jobs outlive the session that subm
 `bench` must run **on the benchmark machine**, never in a cloud container or on a laptop:
 numbers from anywhere else are not comparable.
 
-- Session attached to the benchmark machine (Remote Control): run the command on that machine.
+- Session attached to the benchmark machine (Remote Control): run the command on that
+  machine. Commands there are sandboxed, and `bench` is built for that: `run` and `cancel`
+  only drop a request file, and the machine's own worker picks it up within seconds
+  (a job shown as `queued` for up to a minute is normal). Do not try to start the worker,
+  write under `~/.bench`, or edit its config from the session.
 - Otherwise over SSH: `ssh "$BENCH_SSH_HOST" '~/benchmark-macmini/bin/bench status'`.
 - If neither is available, say so and stop. Do not run the benchmark locally as a substitute.
 

@@ -47,6 +47,9 @@ jobs:
         run: bin/bench status
       - name: End-to-end test
         run: tests/e2e.sh
+      - name: Worker agent (launchd)
+        if: runner.os == 'macOS'
+        run: tests/launchd.sh
       - name: Logs
         if: failure()
         run: |
