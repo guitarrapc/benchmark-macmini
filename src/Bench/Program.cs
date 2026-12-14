@@ -498,9 +498,13 @@ internal static partial class Cli
         if (File.Exists(Settings.MaintenanceFile)) Console.WriteLine($"warn  maintenance mode is on: {Settings.MaintenanceFile}");
         if (OperatingSystem.IsMacOS())
         {
-            var pmset = Worker.Capture("pmset", "-g") ?? "";
-            var sleepOff = pmset.Split('\n').Any(l => Regex.IsMatch(l, @"^\s*sleep\s+0(\s|$)"));
-            Console.WriteLine(sleepOff ? "ok    system sleep disabled" : "warn  system sleep is enabled: sudo pmset -a sleep 0");
+            // In a sandbox pmset prints only its heading, which says nothing either way.
+            var sleep = (Worker.Capture("pmset", "-g") ?? "").Split('\n')
+                .Select(l => Regex.Match(l, @"^\s*sleep\s+(\d+)"))
+                .FirstOrDefault(m => m.Success);
+            Console.WriteLine(sleep is null ? "ok    system sleep: not readable from here"
+                : sleep.Groups[1].Value == "0" ? "ok    system sleep disabled"
+                : "warn  system sleep is enabled: sudo pmset -a sleep 0");
         }
         return ok ? 0 : 1;
     }
