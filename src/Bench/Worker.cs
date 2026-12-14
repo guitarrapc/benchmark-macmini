@@ -101,6 +101,7 @@ internal static partial class Worker
         }
 
         Settings.EnsureDirectories();
+        Cli.CpuName(); // refresh the copy that sandboxed clients read
         while (true)
         {
             using (var held = TryLock(attempts: 10))

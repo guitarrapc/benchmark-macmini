@@ -17,6 +17,7 @@ internal static class Settings
     public static readonly string MaintenanceFile = Path.Combine(Home, "maintenance");
     public static readonly string EnvRevisionFile = Path.Combine(Home, "env-revision");
     public static readonly string HeartbeatFile = Path.Combine(Home, "worker.heartbeat");
+    public static readonly string CpuNameFile = Path.Combine(Home, "cpu-name");
 
     private static readonly Dictionary<string, string> Config = LoadConfig();
 

@@ -151,20 +151,46 @@ internal static partial class Cli
         return 0;
     }
 
-    private static string CpuName()
+    /// <summary>
+    /// The CPU model. A sandboxed client may not query it (sysctl is denied there), so every
+    /// process that can read it, the worker included, leaves the answer in $BENCH_HOME for
+    /// those that cannot.
+    /// </summary>
+    public static string CpuName()
+    {
+        var name = QueryCpuName();
+        try
+        {
+            if (name is not null)
+            {
+                if (!File.Exists(Settings.CpuNameFile) || File.ReadAllText(Settings.CpuNameFile).Trim() != name)
+                {
+                    File.WriteAllText(Settings.CpuNameFile, name);
+                }
+                return name;
+            }
+            return File.Exists(Settings.CpuNameFile) ? File.ReadAllText(Settings.CpuNameFile).Trim() : "unknown";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return name ?? "unknown";
+        }
+    }
+
+    private static string? QueryCpuName()
     {
         if (OperatingSystem.IsMacOS())
         {
-            return Worker.Capture("sysctl", "-n", "machdep.cpu.brand_string") ?? "unknown";
+            return Worker.Capture("sysctl", "-n", "machdep.cpu.brand_string") is { Length: > 0 } brand ? brand : null;
         }
         try
         {
             var line = File.ReadLines("/proc/cpuinfo").FirstOrDefault(l => l.StartsWith("model name", StringComparison.Ordinal));
-            return line?[(line.IndexOf(':') + 1)..].Trim() ?? "unknown";
+            return line?[(line.IndexOf(':') + 1)..].Trim();
         }
         catch (IOException)
         {
-            return "unknown";
+            return null;
         }
     }
 
